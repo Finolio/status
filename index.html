@@ -143,6 +143,9 @@
   no sabe *por qué* está caído, así que dejá ahí la explicación puntual
   (ej. "es DonWeb, no nuestro, sin ETA todavía").
 
+  La hora de abajo ("Última verificación") sale sola del chequeo del Worker.
+  No poner fechas a mano.
+
   Para marcar DEGRADADO (caída parcial, no detectable con un solo ping):
   no hay automatismo — cambiá el texto de contexto y, si querés, forzá el
   color con class="degraded" en el <body>.
@@ -185,17 +188,25 @@
       <p>Agradecemos la comprensión.</p>
     </div>
 
-    <p class="updated">
-      Última actualización del texto de contexto:
-      <strong><span id="updated-at">1 sep 2026</span></strong>
+    <p class="updated" id="checked" hidden>
+      Última verificación: <strong id="checked-at"></strong>
     </p>
   </div>
 
   <script>
     (function () {
       var TIMEOUT_MS = 5000;
-      var controller = new AbortController();
-      var timer = setTimeout(function () { controller.abort(); }, TIMEOUT_MS);
+      var REFRESH_MS = 60000;
+
+      // Si el Worker está mostrando esta página en lugar de la app, la persona
+      // NO pudo entrar: nunca le decimos "Operativo", aunque el chequeo
+      // periódico todavía (o ya) dé la app por sana.
+      var REPLACING_APP = ['finolio.io', 'www.finolio.io', 'app.finolio.io']
+        .indexOf(location.hostname) !== -1;
+
+      var message = document.getElementById('incident-message');
+      var incidentMessage = message.innerHTML;
+      var hasAnswer = false;
 
       // Le preguntamos al propio Worker de failover qué sabe (lo que dejó
       // guardado su chequeo periódico contra el origin real) — no le
@@ -203,40 +214,78 @@
       // devuelve JSON legible, sin la ambigüedad de un fetch no-cors
       // (que no puede distinguir un 200 real de la propia página de
       // caída sirviéndose a sí misma).
-      fetch('https://app.finolio.io/__failover_health', {
-        cache: 'no-store',
-        signal: controller.signal,
-      }).then(function (res) {
-        return res.json();
-      }).then(function (data) {
-        clearTimeout(timer);
-        if (data.up) {
-          markOperational();
-        } else {
-          markIncident();
-        }
-      }).catch(function () {
-        clearTimeout(timer);
-        markIncident();
-      });
+      function check() {
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, TIMEOUT_MS);
+
+        fetch('https://app.finolio.io/__failover_health', {
+          cache: 'no-store',
+          signal: controller.signal,
+        }).then(function (res) {
+          return res.json();
+        }).then(function (data) {
+          hasAnswer = true;
+          if (!data.up) {
+            markIncident();
+          } else if (REPLACING_APP) {
+            markPageError();
+          } else {
+            markOperational();
+          }
+          showCheckedAt(data.checkedAt);
+        }).catch(function () {
+          // Si ya teníamos una respuesta, un fallo suelto (ej. se cortó el
+          // wifi de quien mira) no cambia lo que se muestra.
+          if (!hasAnswer) {
+            markIncident();
+          }
+        }).then(function () {
+          clearTimeout(timer);
+          setTimeout(check, REFRESH_MS);
+        });
+      }
+
+      // La hora es la del chequeo del Worker (cada 3 min), no la del navegador.
+      function showCheckedAt(checkedAt) {
+        document.getElementById('checked').hidden = !checkedAt;
+        if (!checkedAt) return;
+        document.getElementById('checked-at').textContent =
+          new Intl.DateTimeFormat('es-AR', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+            timeZone: 'America/Argentina/Buenos_Aires',
+          }).format(new Date(checkedAt)) + ' (hora argentina)';
+      }
+
+      function show(state, badge, title, html) {
+        document.body.className = state;
+        document.getElementById('badge-text').textContent = badge;
+        document.getElementById('title').textContent = title;
+        message.innerHTML = html;
+      }
 
       function markOperational() {
-        document.body.className = 'operational';
-        document.getElementById('badge-text').textContent = 'Operativo';
-        document.getElementById('title').textContent = 'Todo funcionando con normalidad';
-        document.getElementById('incident-message').innerHTML =
+        show('operational', 'Operativo', 'Todo funcionando con normalidad',
           'No hay incidentes activos. Si igual no podés entrar a ' +
           '<a href="https://finolio.io">finolio.io</a>, puede ser algo puntual tuyo — ' +
-          'probá de nuevo en unos minutos.';
+          'probá de nuevo en unos minutos.');
       }
 
-      function markIncident() {
-        document.body.className = 'incident';
-        document.getElementById('badge-text').textContent = 'Incidente activo';
-        document.getElementById('title').textContent = 'Finolio no está disponible';
-        // El texto de <p id="incident-message"> ya trae el mensaje de contexto
-        // cargado a mano en el HTML — no lo tocamos acá.
+      function markPageError() {
+        show('degraded', 'Problema al cargar', 'No pudimos cargar esta página',
+          'Finolio respondió con un error. Puede ser algo momentáneo: ' +
+          '<a href="">volvé a intentar</a> en unos minutos.');
       }
+
+      // El mensaje de contexto es el cargado a mano en el HTML.
+      function markIncident() {
+        show('incident', 'Incidente activo', 'Finolio no está disponible', incidentMessage);
+      }
+
+      check();
     })();
   </script>
 </body>
